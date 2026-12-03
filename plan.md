@@ -1,0 +1,512 @@
+# Security Advisory Process: Implementation Plan (TO BE REMOVED)
+
+Basis for the issues and implementation work needed to run the process described in the handbook, section 6.4 ([`docs/vulnerability-management-and-coordinated-disclosure.md`](docs/vulnerability-management-and-coordinated-disclosure.md)).
+
+Each task has an ID, the repo it lands in, what it involves, acceptance criteria and dependencies, so it can be turned directly into an issue.
+
+## Outcomes
+
+1. Advisories are tracked automatically from report to publication, visible in the current sprint, and owned by the rotating Security Chair.
+2. Reporters are acknowledged automatically and all communication stays in the advisory.
+3. An AI first pass assists triage without ever writing to the advisory or contacting the reporter itself.
+4. Fixes are developed in the private fork, validated with the full `core` CI in private, and merged by a bot as the exact tested commit, with commit messages that don't reveal the vulnerability.
+5. Advisories are published or closed only through gated workflows, with package names, patched versions, release notes and CVEs handled consistently, and any bypass caught by a nightly audit.
+6. Nobody enters information in the tracking issue: it carries a title and labels only.
+7. Until each workflow exists, the matching step is done manually following the same checks (see the note in the handbook).
+
+## Repos and components
+
+| Repo / scope | What changes |
+|---|---|
+| `openremote/handbook` | Process documentation (done); link fixes |
+| `openremote/core` | `SECURITY.md`; reusable CI; rulesets on `main`; repo settings |
+| `openremote/team-private` | All security automation: workflows, scripts, config, labels, issue template, environments |
+| Organization `openremote` | Security bot GitHub App; `security-managers` team; **All Projects** project |
+
+## Where process data lives
+
+The tracking issue holds no data beyond its title (the GHSA ID) and labels. Everything the workflows need is read from where it already exists:
+
+| Data | Source |
+|---|---|
+| Advisory | Issue title (GHSA ID); URL derived from it |
+| Status | The single status label |
+| Acceptance date | Issue timeline: when `Accepted` was added |
+| Severity, CWE, affected packages, CVE | The advisory |
+| Fix due date | Severity + acceptance date + working-day table |
+| Embargo date | The latest embargo comment the bot posted on the advisory (`advisory-accept.yml`, then `advisory-embargo.yml`); default 90 days from when `Accepted` (or `Won't fix`) was added |
+| Acknowledgement sent | The bot's acknowledgement comment on the advisory |
+| Validated commit and base | `security/validated` commit status on the fork commit (description holds the `core` base SHA, `target_url` the run) |
+| Merged commit | The validated fork commit (fast-forward, so identical) |
+| Release containing the fix | Derived: published release tags containing the commit |
+| AI triage output | Workflow run summary and artifacts; run named `AI triage <GHSA ID>` |
+| Approvals and attestations | Environment approvals and `workflow_dispatch` inputs, kept with the run |
+| Won't-fix approval | Issue timeline: who added `Won't fix` |
+| Reporter's last comment | Advisory comments API |
+
+## Process diagrams
+
+### Status labels
+
+The tracking issue always carries `ADVISORY ⚠️` plus exactly one of these status labels. Edges show what moves it on.
+
+```mermaid
+stateDiagram-v2
+    state "Fix validated" as FixValidated
+    state "Fix merged" as FixMerged
+    state "Fix released" as FixReleased
+    state "Won't fix" as WontFix
+    state "Published (no fix)" as PublishedNoFix
+    state "Not applicable" as NotApplicable
+
+    [*] --> Triage : advisory-sync
+    Triage --> Accepted : advisory-accept
+    Triage --> WontFix : security manager
+    Triage --> Duplicate : advisory-close
+    Triage --> NotApplicable : advisory-close
+    Triage --> Split : advisory-close
+    Accepted --> FixValidated : advisory-validate passes
+    FixValidated --> Accepted : new push to fork
+    FixValidated --> FixMerged : advisory-merge
+    FixMerged --> FixReleased : release contains fix
+    FixReleased --> Published : advisory-publish
+    WontFix --> PublishedNoFix : advisory-publish
+    Published --> [*]
+    PublishedNoFix --> [*]
+    Duplicate --> [*]
+    NotApplicable --> [*]
+    Split --> [*]
+```
+
+### Implementation
+
+Workflows in `openremote/team-private` are the blue boxes; steps people take are yellow.
+
+```mermaid
+flowchart TD
+    classDef wf fill:#e8f0fe,stroke:#1a56db,stroke-width:2px
+    classDef person fill:#fef3c7,stroke:#b45309
+
+    subgraph S1["1. Intake"]
+        R["Reporter submits advisory,<br/>or Security Chair enters an email report"]
+        SYNC["advisory-sync<br/>every 30 min"]
+        S1a["Tracking issue: ADVISORY + Triage label<br/>All Projects, current sprint, unassigned"]
+        S1b["Advisory: add security-managers team,<br/>post acknowledgement comment"]
+        R --> SYNC
+        SYNC --> S1a
+        SYNC --> S1b
+    end
+
+    subgraph S2["2. Triage"]
+        AI["advisory-ai-triage<br/>prepare, analyse (AI, no tokens), report (schema check)"]
+        S2a["Run summary and artifacts,<br/>AI triaged label"]
+        CH{"Security Chair reviews"}
+        APPLY["advisory-ai-apply<br/>edit advisory or post reply"]
+        ACC["advisory-accept (idempotent)<br/>check CVSS, CWE, packages against config<br/>request CVE, post embargo comment"]
+        WF["Security manager adds the Won't fix label<br/>label guard removes it from anyone else"]
+        CLOSE["advisory-close<br/>gate per outcome, comment, close advisory"]
+        EMB["advisory-embargo<br/>reporter agreed, new date comment"]
+        AI --> S2a
+        S2a --> CH
+        CH -->|"AI apply / AI send reply"| APPLY
+        CH -->|"Fix"| ACC
+        CH -->|"Won't fix"| WF
+        CH -->|"Duplicate / Not applicable / Split"| CLOSE
+        ACC -.-> EMB
+    end
+
+    subgraph S3["3-4. Fix and validation"]
+        DEV["Developer pushes one commit<br/>to the fork main branch"]
+        VAL["advisory-validate<br/>fetch (bot token), checks and core CI (no secrets), report"]
+        VOK["security/validated success on the fork commit<br/>records base commit and run link<br/>Fix validated label"]
+        VKO["security/validated failure<br/>Accepted label"]
+        DEV --> VAL
+        VAL -->|"pass"| VOK
+        VAL -->|"fail"| VKO
+        VKO --> DEV
+    end
+
+    subgraph S5["5. Merge on release day"]
+        MRG["advisory-merge<br/>security manager approves, not the author<br/>status still valid, main unchanged"]
+        M1["Bot fast-forwards core main to the exact commit<br/>comment to reporter, Fix merged label"]
+        MRG --> M1
+    end
+
+    subgraph S6["6. Release and publish"]
+        REL["Release cut, sync finds a tag containing the fix<br/>Fix released label"]
+        PUB["advisory-publish<br/>security manager approves, set patched version<br/>gate, publish, reference fix, release notes"]
+        P1["Published or Published (no fix) label<br/>closing comment, tracking issue closed"]
+        REL --> PUB
+        PUB --> P1
+    end
+
+    subgraph S7["Ongoing"]
+        AUD["advisory-audit<br/>nightly"]
+        A1["Overdue label: triage, fix due, embargo<br/>drift outside workflows<br/>CVE follow-up, global advisory database check"]
+        AUD --> A1
+    end
+
+    SYNC -->|"new advisory or reporter comment"| AI
+    SYNC -->|"new fork head"| VAL
+    ACC --> DEV
+    VOK --> MRG
+    M1 --> REL
+    WF --> PUB
+
+    class SYNC,AI,APPLY,ACC,CLOSE,EMB,VAL,MRG,PUB,AUD wf
+    class R,CH,WF,DEV person
+```
+
+## Milestones
+
+| Milestone | Delivers | Tasks |
+|---|---|---|
+| **M0 Spikes** | Confirms the platform assumptions the design depends on | S1–S9 |
+| **M1 Foundations** | Bot, docs, labels, template, rulesets, `SECURITY.md`, config | H1–H3, O1–O3, C1–C3, T1–T3 |
+| **M2 Intake and acceptance** | Tracking issues, sprint placement, acknowledgement, acceptance, embargo changes | T4, T13, T14 |
+| **M3 Fix pipeline** | Validation and merge | C4, T5–T6 |
+| **M4 Publish and close** | Release detection, publish and close gates, audit | T7–T10 |
+| **M5 AI triage** | AI pass, apply and reply | T11–T12 |
+
+M5 is independent of M3–M4 and can run in parallel once M2 is done.
+
+---
+
+## M0: Spikes (verify before building)
+
+Run each against a dummy advisory on a throwaway public repo in the org (or on `core` with a clearly marked test advisory that is closed afterwards).
+
+### S1. GitHub App access to temporary private forks
+- **Question:** Can an org-installed GitHub App read, fetch from, and set commit statuses on an advisory's temporary private fork? Is the fork exposed via `private_fork` on `GET /repos/{owner}/{repo}/security-advisories/{ghsa_id}`?
+- **Why it matters:** the `security/validated` commit status is where validation results live (no issue body).
+- **Fallback:** a machine user added as an advisory collaborator, using a fine-grained token.
+- **Done when:** documented answer, with the permissions required.
+
+### S2. Advisory comments API
+- **Question:** Can the App list and add advisory comments through the REST comments API (public preview)? Is the author of each comment identifiable (needed to find the bot's embargo and acknowledgement comments and to detect reporter comments)? Rate limits?
+- **Done when:** a comment posted and read back by the App; known limitations noted (no delete via API, confidential comments not returned).
+
+### S3. Advisory updates and state changes through the API
+- **Question:** Does `PATCH /repos/{owner}/{repo}/security-advisories/{ghsa_id}` accept `state: published` and `state: closed` from the App, and which fields can be updated (summary, description, `cvss_vector_string`, `cwe_ids`, `vulnerabilities` including `patched_versions`, `credits`, `collaborating_teams`)? Is CVSS 4 accepted? Can references be added?
+- **Question:** Can the App request a CVE (`POST .../security-advisories/{ghsa_id}/cve`)?
+- **Done when:** a test advisory updated, CVE requested, published (or closed) by the App.
+
+### S4. Ruleset commit message restrictions
+- **Question:** Are "metadata restrictions" (commit message must not match) available on `openremote/core` with the current plan? Do they apply to pushes by a bypassing App?
+- **Done when:** a ruleset in Evaluate mode shows a matching test commit as a violation in Rule Insights.
+
+### S5. Environment approvals in a private repo
+- **Question:** Are environment "required reviewers" and "prevent self-review" available for `openremote/team-private` on the current plan?
+- **Fallback:** approval by label, with the workflow checking that the labeller is in `openremote/security-managers` (timeline events API).
+- **Done when:** decision recorded for T6, T8.
+
+### S6. LFS with the worktree flow
+- **Question:** Using the commands in the handbook (step 3), does checkout work without `GIT_LFS_SKIP_SMUDGE`, and does pushing to the fork need `--no-verify`?
+- **Done when:** the handbook snippet confirmed or corrected (H2).
+
+### S7. Projects API with a GitHub App
+- **Question:** Can the App add an issue from `team-private` to the org-level **All Projects** project and set the sprint iteration field (`addProjectV2ItemById`, `updateProjectV2ItemFieldValue`)? What is the iteration field's name and ID?
+- **Done when:** a test issue placed in the current sprint by the App.
+
+### S8. Finding CVEs and global advisories for our advisories
+- **Question:** How can a job find (a) a CVE record that references one of our advisory URLs, and (b) global advisories in the GitHub Advisory Database describing OpenRemote vulnerabilities under another GHSA ID? Candidates: NVD API keyword search on the GHSA ID, CVE Services, `GET /advisories?affects=io.openremote:openremote-manager` and `?cve_id=`.
+- **Done when:** a working query for each, tested against the cases in team-private #60 (for example GHSA-6ff4-4frc-r287 / CVE-2026-81679, GHSA-fv8q-rwj8-2c55 / CVE-2026-65009).
+
+### S9. Supported ecosystems for npm and Docker
+- **Question:** Which OpenRemote npm packages and Docker images can be listed as affected packages on an advisory, given the ecosystems the GitHub Advisory Database supports? Check how GHSA-976w-636w-jp76 records them.
+- **Done when:** the allowed package list for T3 agreed.
+
+---
+
+## M1: Foundations
+
+### `openremote/handbook`
+
+#### H1. Fix links to the old section anchors
+- Search the repo (including `versioned_docs`, sidebars, other pages) for links to the old 6.3/6.4 anchors ending in `-–-placeholder` and update them to `#6.3-coordinated-vulnerability-disclosure` / `#6.4-security-advisory-process`.
+- **Done when:** the site builds with no broken anchor warnings.
+
+#### H2. Update the handbook with spike outcomes
+- Adjust step 3 (LFS/worktree) per S6, steps 5–6 (approval method) per S5, the package rules per S9 and the CVE follow-up per S8.
+- Remove the rollout note in 6.4 once M4 is complete.
+- **Depends on:** S5, S6, S8, S9.
+
+#### H3. Enable Mermaid diagrams on the handbook site
+- The site has no Mermaid support yet, so the status diagram in 6.4 renders as a code block.
+- Add `@docusaurus/theme-mermaid` at the same version as `@docusaurus/core` in `package.json`, then in `docusaurus.config.ts` set `markdown: { mermaid: true }` and add `'@docusaurus/theme-mermaid'` to `themes`.
+- **Done when:** the 6.4 status diagram renders in light and dark mode.
+
+### Organization
+
+#### O1. Create the security bot GitHub App
+- Name, for example `openremote-security-bot`. Installed on `openremote/core` and `openremote/team-private` only.
+- Repository permissions:
+  - Contents: read/write (`core`: push to `main` and edit release notes; `team-private`: read)
+  - Repository security advisories: read/write
+  - Commit statuses: read/write (fork `security/validated` status)
+  - Issues: read/write (`team-private`)
+  - Actions: read (`team-private`: find AI triage runs and artifacts)
+  - Metadata: read
+- Organization permissions: Projects read/write; Members read (team membership checks).
+- Store `SECURITY_BOT_APP_ID` (variable) and `SECURITY_BOT_PRIVATE_KEY` (secret) in `team-private`. Tokens minted per job with `actions/create-github-app-token`, scoped to the repos the job needs.
+- **Depends on:** S1, S3, S7 (permissions confirmed).
+
+#### O2. Teams and roles
+- `openremote/security-managers` is the approving team (won't fix, merge, publish). Confirm its membership.
+- Record the Security Chair rota process in Sprint Planning (no tooling needed).
+
+#### O3. All Projects: sprint field
+- Confirm the iteration field used for sprints and that future iterations are created ahead of time (the sync job needs a current iteration to exist).
+
+### `openremote/core`
+
+#### C1. Update `SECURITY.md`
+The file already exists (core 3edacfe). Align it with handbook 6.3:
+- Fix the advisory link: `openremote/openremote` → `openremote/core`.
+- Keep email (security@openremote.io) as a reporting channel (see D4).
+- Add the AI disclosure and human-verified reproduction requirement.
+- Add the timelines table and the 90-day default embargo.
+- Reword "even when they share a theme" around its own rule of thumb (one change fixes everything = one report), matching the handbook.
+- State the package naming used for affected products.
+- Confirm private vulnerability reporting is enabled in repo settings.
+
+#### C2. Rulesets on `main`
+- **Ruleset A (existing branch protection):** remove human bypass actors; add the security bot App as the only bypass actor.
+  - Before changing, check whether product owners rely on bypass for other operations (releases, hotfixes) and agree an alternative (D3).
+- **Ruleset B (new), no bypass actors:** commit message must not match `(?i)(ghsa-[0-9a-z]{4}-|cve-\d{4}-\d+)`.
+  - Start in Evaluate mode for two weeks, review Rule Insights, then set Active.
+- **Depends on:** O1, S4.
+
+#### C3. Squash merge message setting
+- Set the default squash commit message to "Pull request title" so CVE IDs in Dependabot PR bodies don't trip ruleset B.
+
+### `openremote/team-private`
+
+#### T1. Labels
+Manage labels as code (`.github/labels.yml` plus a sync workflow) so they can't drift.
+
+| Group | Labels |
+|---|---|
+| Type (permanent, on every tracking issue) | `ADVISORY ⚠️` (existing label, kept as is) |
+| Status (exactly one) | Fix path: `Triage`, `Accepted`, `Fix validated`, `Fix merged`, `Fix released`, `Published`. Won't fix: `Won't fix`, `Published (no fix)`. Not published (issue closed): `Duplicate`, `Not applicable`, `Split` |
+| AI | `AI triaged`, `AI rerun`, `AI apply`, `AI send reply` |
+| Approval fallback (if S5 fails) | `Approve merge`, `Approve publish` |
+| Audit | `Overdue` |
+
+Migration from the labels used by the current template:
+
+| Current | New |
+|---|---|
+| `ADVISORY ⚠️` | Keep unchanged; it stays on every tracking issue alongside the status label |
+| `Publishable` | Remove; replaced by the status label matching each issue's current state |
+| `Duplicate`, `Split` | Keep |
+| `Rejected` | Rename to `Not applicable` |
+
+- One-off migration script: add `ADVISORY ⚠️` to every security advisory issue, open or closed, that lacks it. Then, for each open tracking issue, set the status label from the advisory's state (published → `Published` or `Published (no fix)`; closed → by its old outcome label; draft/triage → `Triage` or `Accepted` by the chair's judgement), and add it to **All Projects**. Existing issue bodies are left as history.
+
+#### T2. Replace the issue template
+`.github/ISSUE_TEMPLATE/security-advisory.md` (team-private #57) is a manual checklist that conflicts with the new process: outcome labels, an **Outcome** field and **Target release** in the body, discussion in issue comments, and assignment to `security-managers`.
+
+- **Replace it with a minimal template** used only when the sync job is unavailable: title `GHSA-xxxx-xxxx-xxxx`, labels `ADVISORY ⚠️` and `Triage`, no assignees, and a body that is an HTML comment pointing to handbook 6.4 (so nothing renders and nothing is filled in).
+- **Move every checklist item** to where it is now enforced, so nothing is lost:
+
+| Current checklist item | Now handled by |
+|---|---|
+| Advisory read in full, checked for content that must not be published | Publish dispatch input (attestation) |
+| Covers one vulnerability; no other advisory covers it | AI duplicate check (T11); Security Chair at triage |
+| Issue reproduced, by whom, against what | Security Chair posts it on the advisory before acceptance |
+| Outcome recorded, label applied | Status label (T13, T9, won't-fix guard) |
+| Reporter informed of the outcome | Accept and close workflows post the comment |
+| Target release recorded | Dropped: releases are on demand; fix due date derived |
+| Affected product and version range, package naming | Accept gate (T13) and publish gate (T8), against the allowed package list (T3) |
+| CVSS score agreed with the team | Accept gate checks vector is set; Security Chair attests on the accept dispatch |
+| CVE requested | Accept workflow requests it (T13) |
+| Duplicate: surviving advisory recorded, reporter credited | Close workflow inputs and gate (T9) |
+| Split: advisories recorded, reporter credited | Close workflow inputs and gate (T9) |
+| Rejected: reason recorded | Close workflow reason input, posted on the advisory (T9) |
+| Test written, fix pushed, branch up to date, checks pass, squashed | Validation (T5) |
+| Changes reviewed | Merge approval by a non-author security manager (T6) |
+| Advisory text reviewed internally | Publish approval (T8) |
+| Related issues checked | Merge dispatch input (attestation) |
+| Fix merged by `security-managers` | Merge workflow (T6) |
+| Release published containing the fix | Release detection (T7) |
+| Patched version set | Publish workflow sets it from the release (T8) |
+| Release notes describe the fix | Publish workflow adds the advisory to the release notes (T8) |
+| Release notes updated with the CVE link | Audit adds it once the CVE is assigned (T10) |
+| Superseded or duplicate advisories closed | Close workflow (T9); audit flags leftovers (T10) |
+
+#### T3. Shared foundations
+- Composite action `.github/actions/bot-token` wrapping `actions/create-github-app-token`.
+- Composite action `.github/actions/fetch-fork`: given a GHSA ID, resolves the fork, fetches public `core` `main` and the fork's `main`, and outputs a git bundle artifact. This is the only place fork credentials are used.
+- Helper module (`scripts/lib/`) for: find tracking issue by GHSA ID (among issues labelled `ADVISORY ⚠️`); set the status label (removing any other status label in the same call); read label timeline; read the bot's latest embargo comment; working-day arithmetic.
+- `config/packages.yml`: allowed ecosystems and package names (`io.openremote:openremote-manager`, `-agent`, `-model`, `-container`, plus npm/Docker per S9).
+- `config/restricted-commit-pattern.txt`: the commit message pattern, referenced by the handbook.
+- Concurrency groups per GHSA ID (`concurrency: advisory-${{ inputs.ghsa_id }}`) so workflows can't overlap for one advisory.
+- Pin all third-party actions by commit SHA.
+
+---
+
+## M2: Intake and acceptance
+
+### T4. `advisory-sync.yml`
+- **Trigger:** `schedule` every 30 minutes, plus `workflow_dispatch`.
+- **For each advisory on `openremote/core`** (`GET /repos/openremote/core/security-advisories`; use the org-level endpoint if advisories on other repos are in scope):
+  1. **New advisory in `triage` state with no tracking issue:**
+     - Create the issue (title = GHSA ID, labels `ADVISORY ⚠️`, `Triage`, empty body).
+     - Add to **All Projects** and set the sprint to the iteration whose date range includes today (GraphQL). Leave unassigned.
+     - Add `openremote/security-managers` as a collaborating team on the advisory.
+     - Post the acknowledgement comment (template in `templates/acknowledgement.md`) unless the bot has already posted one.
+     - Dispatch `advisory-ai-triage.yml` (once M5 exists).
+  2. **New reporter comment** newer than the latest AI triage run for that GHSA ID, while status is `Triage`: dispatch `advisory-ai-triage.yml` again.
+  3. **Fork head changed** (status `Accepted` or `Fix validated`, and the fork's head commit has no `security/validated` status): set status `Accepted` and dispatch `advisory-validate.yml`.
+  4. **State drift:** advisory published or closed outside the workflows → left to the audit (T10).
+- **Done when:** a new test advisory gets a tracking issue in the current sprint, the team as collaborator and an acknowledgement within one run; reruns are idempotent.
+- **Depends on:** O1, O3, T1, T3, S2, S7.
+
+### T13. `advisory-accept.yml`
+- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `embargo_until` optional date, `severity_agreed` boolean).
+- **Idempotent:** every step checks whether it has already been done and skips it, so re-running with any inputs after a successful run changes nothing. Changing the embargo is T14's job, not this workflow's.
+- **Steps:**
+  1. Status must be `Triage` or `Accepted`; anything else fails without changes.
+  2. Gate: `severity_agreed` ticked; CVSS 4 vector and at least one CWE set; affected packages set, each on the allowed list with a vulnerable range.
+  3. Request the CVE (`POST .../cve`) unless a CVE ID is set or a request is already pending (S3: confirm the API exposes a pending request).
+  4. If the bot has not yet posted an embargo comment: post one (template `templates/embargo.md`) with `embargo_until`, or 90 days from the acceptance date, in a fixed format the helper can parse.
+  5. If status is `Triage`: set `Accepted`. The acceptance date (when `Accepted` was added) is what the 90-day default and fix due date count from.
+- **Done when:** a test advisory is accepted with a CVE requested and an embargo comment; a second run makes no API writes.
+- **Depends on:** T3, S2, S3.
+
+### T14. `advisory-embargo.yml`
+- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `embargo_until` required date, `reporter_agreed` boolean).
+- **Steps:**
+  1. Status must be `Accepted`, `Fix validated`, `Fix merged`, `Fix released` or `Won't fix`; anything else fails without changes.
+  2. Gate: `reporter_agreed` ticked; `embargo_until` is a valid future date.
+  3. If the bot's latest embargo comment already shows `embargo_until`, stop without changes.
+  4. Otherwise post a new embargo comment with the new date (same template and format as T13). The latest bot embargo comment is the embargo date from then on.
+  5. If the issue has `Overdue` only because of the embargo date, remove it.
+- **Done when:** a date change posts one comment; re-running with the same date posts nothing; the audit and publish gate use the new date.
+- **Depends on:** T13.
+
+---
+
+## M3: Fix pipeline
+
+### C4. Reusable CI in `openremote/core`
+- Make the main CI callable: add `on: workflow_call` to the existing CI workflow (or extract a `ci-reusable.yml` that the normal CI also calls, so there is one definition).
+- Inputs: `source` (`checkout` | `artifact`), `artifact-name`, `ref`.
+  - With `source: artifact`, the workflow restores the repo from a git bundle artifact instead of `actions/checkout`, then fetches LFS objects from public `openremote/core`.
+- **No secrets and no publishing** in this path: skip Docker pushes, Maven publishing, deployments. Verify by reviewing every step that uses `secrets.*`.
+- **Done when:** normal PR CI still passes, and a call from `team-private` with a bundle runs the full test suite.
+
+### T5. `advisory-validate.yml`
+- **Trigger:** `workflow_dispatch` (input `ghsa_id`), dispatched by sync.
+- **Jobs:**
+  1. `fetch` (bot token): `fetch-fork` action → bundle artifact; outputs `fork_sha`, `base_sha` (current public `main`). Sets a `pending` `security/validated` status on `fork_sha`.
+  2. `checks` (no token):
+     - `git rev-list --count base..fork == 1` and `git merge-base fork base == base`.
+     - Commit message, author name and committer name do not match `config/restricted-commit-pattern.txt`.
+     - No changes under `.github/`.
+     - At least one changed path matching test globs (tune to `core`'s layout).
+     - No new LFS pointers.
+  3. `ci`: `uses: openremote/core/.github/workflows/<ci>.yml@main` with `source: artifact`. No secrets passed.
+  4. `report` (bot token, `if: always()`):
+     - Set `security/validated` on `fork_sha`: `success` or `failure`, description `base <base_sha>`, `target_url` the run.
+     - On success: status label `Fix validated`. On failure: `Accepted`.
+- **Done when:** a compliant test fix is validated; each rule rejects a crafted bad commit.
+- **Depends on:** C4, T3, T4, S1.
+
+### T6. `advisory-merge.yml`
+- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `related_issues_checked` boolean).
+- **Approval:** environment `security-merge` with required reviewers = `security-managers` and prevent self-review (or label fallback per S5).
+- **Steps:**
+  1. Require status `Fix validated` and `related_issues_checked`.
+  2. Re-fetch the fork head; require a `success` `security/validated` status on it, and that public `main` equals the base SHA in its description. If `main` moved: stop with instructions to rebase (sync will revalidate).
+  3. Re-check the commit message pattern.
+  4. Approver ≠ commit author: approvers from `GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals` (or labeller), compared with the commit author's GitHub login.
+  5. Push: `git push https://x-access-token:${TOKEN}@github.com/openremote/core.git ${fork_sha}:refs/heads/main` (no `--force`).
+  6. Post `templates/merged.md` on the advisory (release and publication follow shortly). Status `Fix merged`.
+- **Done when:** a validated test fix lands on `main` as the identical SHA; a stale or self-approved run is refused.
+- **Depends on:** T5, C2, S5.
+
+---
+
+## M4: Publish and close
+
+### T7. Release detection
+- Part of `advisory-sync.yml`: for each issue in `Fix merged`, take the fork head commit (the merged commit) and check published releases on `core` for a tag containing it (`GET /repos/openremote/core/compare/{sha}...{tag}`, status `ahead` or `identical`).
+- On match: status `Fix released`.
+
+### T8. `advisory-publish.yml`
+- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `content_checked` boolean, `early_publication_agreed` boolean). Environment `security-publish` (security managers) or label fallback.
+- **Steps:**
+  1. Status must be `Fix released` or `Won't fix`; anything else fails without changes.
+  2. For `Fix released`: find the release containing the fix and set `patched_versions` on each affected package to its version.
+  3. Gate script `scripts/publish-gate` checks, printing a pass/fail checklist to the run summary:
+     - All: `content_checked` ticked; CVSS 4 vector; at least one CWE; CVE requested or assigned; affected packages on the allowed list with vulnerable ranges; reporter in credits (or opt-out noted in the advisory); description has non-empty `Impact`, `Patches`, `Workarounds`, `References`; today ≥ embargo date or `early_publication_agreed` ticked.
+     - `Fix released`: patched version set for each package and outside the vulnerable range.
+     - `Won't fix`: label added by a security manager (timeline); no patched version; `Workarounds` states that no fix is planned.
+  4. On pass: PATCH `state: published`; add the fix commit as a reference (S3); append the advisory link to the release notes (fix only); post `templates/published.md`; status `Published` or `Published (no fix)`; close the tracking issue.
+- **Depends on:** T7, T3, S3, S5.
+
+### T9. `advisory-close.yml`
+- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `outcome` = `duplicate` | `not-applicable` | `split`, `reason` (choice: not reproducible, out of scope, intended behaviour, not exploitable in a supported configuration, upstream issue), `url` (upstream link), `related_ghsas` (primary or split advisories)).
+- Gate per outcome: duplicate → primary advisory exists and credits the reporter; not applicable → reason given (and URL for upstream); split → each related advisory has a tracking issue and credits the reporter.
+- On pass: post the outcome on the advisory from a template (neutral wording, including the reason and related advisories), PATCH `state: closed`, set status `Duplicate`, `Not applicable` or `Split`, close the tracking issue.
+
+### T10. `advisory-audit.yml`
+- **Trigger:** nightly schedule.
+- **Flags** (adds `Overdue` to the tracking issue; for an advisory with no tracking issue, creates it as the sync job would and adds `Overdue`):
+  - Advisories with no tracking issue.
+  - Published advisories whose tracking issue is not `Published` or `Published (no fix)`, and closed advisories whose tracking issue is not `Duplicate`, `Not applicable` or `Split` (changed outside the workflows).
+  - `Triage` for more than 10 working days.
+  - Past the fix due date (severity from the advisory + acceptance date from the timeline).
+  - Past the embargo date (latest bot embargo comment, or 90 days from acceptance).
+  - Accepted advisories with no CVE requested.
+- **Follow-up on published advisories:**
+  - No CVE three weeks after publication: search for a CVE record referencing the advisory (S8) and report candidates for the Security Chair to assign.
+  - CVE assigned since publication: append it to the release notes.
+  - Global advisories describing an OpenRemote vulnerability under another GHSA ID (S8): report them for a manual "suggest improvements" follow-up.
+
+---
+
+## M5: AI triage
+
+### T11. `advisory-ai-triage.yml`
+- **Trigger:** `workflow_dispatch` (from sync), and `issues: labeled` with `AI rerun` (remove the label at start). `run-name: AI triage ${{ inputs.ghsa_id }}`.
+- **Jobs:**
+  1. `prepare` (bot token, read-only scope): export advisory JSON and comments to an artifact; build OpenRemote from public `core` `main` and upload the build as an artifact.
+  2. `analyse` (AI, **no GitHub token**, `permissions: {}`):
+     - Egress restricted to the model API only (for example `step-security/harden-runner` with `egress-policy: block`, or a self-hosted runner with firewall rules).
+     - Inputs: advisory artifact, `core` checkout, build, `config/packages.yml`. Model API key as the only secret.
+     - Prompt and tool configuration versioned in `ai/triage/`. Report text clearly delimited as untrusted.
+     - Outputs: `report.md`, `classification.json`, `reply.md`, `proposed-advisory.json`.
+  3. `report` (bot token, no AI):
+     - Validate `proposed-advisory.json` against a JSON schema allowing only: `summary`, `description`, `cvss_vector_string`, `cwe_ids`, `vulnerabilities[].package`, `vulnerabilities[].vulnerable_version_range`, `vulnerabilities[].patched_versions`, `credits`; packages must be on the allowed list.
+     - Write the report and a diff against the current advisory to the run summary; upload outputs as artifacts; add `AI triaged`.
+- **Depends on:** T4, T3; decision D2.
+
+### T12. `advisory-ai-apply.yml`
+- **Trigger:** `issues: labeled` with `AI apply` or `AI send reply`.
+- Check the labeller is the assignee (Security Chair) or a security manager.
+- Find the latest successful `AI triage <GHSA ID>` run and download its artifacts.
+- `AI apply`: re-validate `proposed-advisory.json` against the schema and PATCH the advisory.
+- `AI send reply`: post `reply.md` as an advisory comment.
+- Remove the label. Never runs a model.
+
+---
+
+## Cross-cutting
+
+- **Security of the automation itself:** no `pull_request_target`; minimal `permissions:` per job; bot tokens scoped per job to the repos needed; jobs that run fork code or AI never hold tokens; actions pinned by SHA; CODEOWNERS on `team-private/.github/` and `config/` requiring security-manager review.
+- **Testing:** a test harness that runs each workflow's scripts against recorded API fixtures, plus an end-to-end dry run on a dummy advisory per milestone.
+- **Observability:** every workflow writes a run summary; failures mention the tracking issue's assignee in the run summary and the `Overdue` path, without adding content to the issue.
+- **Docs:** a `team-private/docs/security-automation.md` runbook: how to run each workflow manually, how to recover from a failed merge or publish, how to rotate the App key.
+
+## Open decisions
+
+| # | Decision | Owner | Blocks |
+|---|---|---|---|
+| D1 | Approval method: environments vs labels (S5) | Security managers | T6, T8 |
+| D2 | Model provider, key handling, retention for embargoed content | Security managers | T11 |
+| D3 | Alternative for operations that currently rely on product-owner bypass of `main` | Product owners | C2 |
+| D4 | Keep email as a reporting channel (currently in `SECURITY.md` and handbook 6.3) or GitHub only | Security managers | C1 |
+| D5 | Whether EU Cyber Resilience Act reporting applies and who files | Product owners / legal | Handbook 6.4 |
