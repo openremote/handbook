@@ -40,7 +40,7 @@ The tracking issue holds no data beyond its title (`<GHSA ID>: <advisory title>`
 | Merged commit | The validated fork commit (fast-forward, so identical) |
 | Release containing the fix | Derived: published release tags containing the commit |
 | AI triage output | Workflow run summary and artifacts; run named `AI triage <GHSA ID>` |
-| Approvals and attestations | Environment approvals and `workflow_dispatch` inputs, kept with the run |
+| Approvals and attestations | Approval labels (`Won't fix`, `Approve merge`, `Approve publish`): who added them, from the issue timeline, checked against `security-managers` membership. Adding the label is the attestation. Other inputs are `workflow_dispatch` inputs, kept with the run |
 | Won't-fix approval | Issue timeline: who added `Won't fix` |
 | Reporter's last comment | Advisory comments API |
 
@@ -127,14 +127,14 @@ flowchart TD
     end
 
     subgraph S5["5. Merge on release day"]
-        MRG["advisory-merge<br/>security manager approves, not the author<br/>status still valid, main unchanged"]
+        MRG["advisory-merge<br/>started by Approve merge label from a security manager<br/>who is not the author; status still valid, main unchanged"]
         M1["Bot fast-forwards core main to the exact commit<br/>comment to reporter, Fix merged label"]
         MRG --> M1
     end
 
     subgraph S6["6. Release and publish"]
         REL["Release cut, sync finds a tag containing the fix<br/>Fix released label"]
-        PUB["advisory-publish<br/>security manager approves, set patched version<br/>gate, publish, reference fix, release notes"]
+        PUB["advisory-publish<br/>started by Approve publish label from a security manager<br/>set patched version, gate, publish, reference fix, release notes"]
         P1["Published or Published (no fix) label<br/>closing comment, tracking issue closed"]
         REL --> PUB
         PUB --> P1
@@ -198,7 +198,15 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
 ### S5. Environment approvals in a private repo
 - **Question:** Are environment "required reviewers" and "prevent self-review" available for `openremote/team-private` on the current plan?
 - **Fallback:** approval by label, with the workflow checking that the labeller is in `openremote/security-managers` (timeline events API).
-- **Done when:** decision recorded for T6, T8.
+- **Result:** OpenRemote is on GitHub Team, where required reviewers are only available for public repositories. Approval is by label (T6, T8). Verified on 2026-12-07 (results in `Claude outputs/s5-results.md`):
+  - The timeline and events APIs both report who added a label, and agree; `github.event.sender` matches the timeline actor.
+  - Team membership returns `active` for members and 404 for non-members and unknown logins, so the check fails closed.
+  - Removing and re-adding a label creates new events; adding a label that is already present creates no event and starts no run.
+  - **`GITHUB_TOKEN` cannot read team membership** (404 even for an active member): every membership check must use the App token.
+  - Timeline timestamps have 1-second resolution, so the latest event must be chosen by timeline order (or `id`), not `created_at`.
+  - The org enforces SHA pinning for actions (`sha_pinning_required`).
+  - Remaining: repeat the timeline and membership calls with an App installation token once O1 exists (part of O1's done-when).
+- **Done when:** label approval verified end to end on a test issue.
 
 ### S6. LFS with the worktree flow
 - **Question:** Using the commands in the handbook (step 3), does checkout work without `GIT_LFS_SKIP_SMUDGE`, and does pushing to the fork need `--no-verify`?
@@ -231,9 +239,9 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
 - **Done when:** the site builds with no broken anchor warnings.
 
 #### H2. Update the handbook with spike outcomes
-- Adjust step 3 (LFS/worktree) per S6, steps 5–6 (approval method) per S5, the package rules per S9 and the CVE follow-up per S8.
+- Adjust step 3 (LFS/worktree) per S6, the package rules per S9 and the CVE follow-up per S8. (Approval by label from S5 is already in steps 5–6.)
 - Remove the rollout note in 6.4 once M4 is complete.
-- **Depends on:** S5, S6, S8, S9.
+- **Depends on:** S6, S8, S9.
 
 #### H3. Enable Mermaid diagrams on the handbook site
 - The site has no Mermaid support yet, so the status diagram in 6.4 renders as a code block.
@@ -251,8 +259,9 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
   - Issues: read/write (`team-private`)
   - Actions: read (`team-private`: find AI triage runs and artifacts)
   - Metadata: read
-- Organization permissions: Projects read/write; Members read (team membership checks).
+- Organization permissions: Projects read/write; Members read (team membership checks; `GITHUB_TOKEN` cannot do these, per S5).
 - Store `SECURITY_BOT_APP_ID` (variable) and `SECURITY_BOT_PRIVATE_KEY` (secret) in `team-private`. Tokens minted per job with `actions/create-github-app-token`, scoped to the repos the job needs.
+- **Done when:** with an installation token, the S5 calls work: the issue timeline shows who added a label, and `security-managers` membership returns `active` for a member and 404 for a non-member (closes S5's remaining check).
 - **Depends on:** S1, S3, S7 (permissions confirmed).
 
 #### O2. Teams and roles
@@ -319,7 +328,7 @@ Manage labels as code (`.github/labels.yml` plus a sync workflow) so they can't 
 | Type (permanent, on every tracking issue) | `ADVISORY ⚠️` (existing label, kept as is) |
 | Status (exactly one) | Fix path: `Triage`, `Accepted`, `Fix validated`, `Fix merged`, `Fix released`, `Published`. Won't fix: `Won't fix`, `Published (no fix)`. Not published (issue closed): `Duplicate`, `Not applicable`, `Split` |
 | AI | `AI triaged`, `AI rerun`, `AI apply`, `AI send reply` |
-| Approval fallback (if S5 fails) | `Approve merge`, `Approve publish` |
+| Approval (added by a security manager, removed by the workflow) | `Approve merge`, `Approve publish` |
 | Audit | `Overdue` |
 | Report | `Report` (only on the pinned report issue, T15) |
 
@@ -368,11 +377,11 @@ Migration from the labels used by the current template:
 #### T3. Shared foundations
 - Composite action `.github/actions/bot-token` wrapping `actions/create-github-app-token`.
 - Composite action `.github/actions/fetch-fork`: given a GHSA ID, resolves the fork, fetches public `core` `main` and the fork's `main`, and outputs a git bundle artifact. This is the only place fork credentials are used.
-- Helper module (`scripts/lib/`) for: find tracking issue by GHSA ID (title starting with `<GHSA ID>:` among issues labelled `ADVISORY ⚠️`, so the lookup still works after the advisory title changes); build the issue title (`<GHSA ID>: <summary>`, truncated to GitHub's 256-character limit); set the status label (removing any other status label in the same call); read label timeline; read the bot's latest embargo comment; working-day arithmetic.
+- Helper module (`scripts/lib/`) for: find tracking issue by GHSA ID (title starting with `<GHSA ID>:` among issues labelled `ADVISORY ⚠️`, so the lookup still works after the advisory title changes); build the issue title (`<GHSA ID>: <summary>`, truncated to GitHub's 256-character limit); set the status label (removing any other status label in the same call); read label timeline and find who currently holds a label (latest `labeled` event with no later `unlabeled`, chosen by timeline order or event `id`, not `created_at`, which has 1-second resolution); check `security-managers` membership with the App token (404 = not a member; actors of type `Bot` are never approvers); read the bot's latest embargo comment; working-day arithmetic.
 - `config/packages.yml`: allowed ecosystems and package names (`io.openremote:openremote-manager`, `-agent`, `-model`, `-container`, plus npm/Docker per S9).
 - `config/restricted-commit-pattern.txt`: the commit message pattern, referenced by the handbook.
 - Concurrency groups per GHSA ID (`concurrency: advisory-${{ inputs.ghsa_id }}`) so workflows can't overlap for one advisory.
-- Pin all third-party actions by commit SHA.
+- Pin every `uses:` to a full commit SHA, including `actions/create-github-app-token`: the org enforces this (`sha_pinning_required`), so unpinned workflows will not run.
 
 ---
 
@@ -410,7 +419,7 @@ Migration from the labels used by the current template:
 - **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `embargo_until` required date, `reporter_agreed` boolean).
 - **Steps:**
   1. Status must be `Accepted`, `Fix validated`, `Fix merged`, `Fix released` or `Won't fix`; anything else fails without changes.
-  2. Gate: `reporter_agreed` ticked; `embargo_until` is a valid future date.
+  2. Gate: `reporter_agreed` ticked; `embargo_until` is today or later (today is how early publication is agreed).
   3. If the bot's latest embargo comment already shows `embargo_until`, stop without changes.
   4. Otherwise post a new embargo comment with the new date (same template and format as T13). The latest bot embargo comment is the embargo date from then on.
   5. If the issue has `Overdue` only because of the embargo date, remove it.
@@ -450,16 +459,17 @@ Migration from the labels used by the current template:
 - **Depends on:** C4, T3, T4, S1.
 
 ### T6. `advisory-merge.yml`
-- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `related_issues_checked` boolean).
-- **Approval:** environment `security-merge` with required reviewers = `security-managers` and prevent self-review (or label fallback per S5).
+- **Trigger:** `issues: labeled` with `Approve merge` on a tracking issue. Adding the label is the approval and confirms that related issues and the variant analysis have been checked.
+- **Approval checks:** the person who added the label (`github.event.sender`, confirmed from the issue timeline) is an active member of `openremote/security-managers` (checked with the App token) and is not the author of the fix commit. Otherwise stop and post the reason in the run summary.
 - **Steps:**
-  1. Require status `Fix validated` and `related_issues_checked`.
+  1. Require status `Fix validated`.
   2. Re-fetch the fork head; require a `success` `security/validated` status on it, and that public `main` equals the base SHA in its description. If `main` moved: stop with instructions to rebase (sync will revalidate).
   3. Re-check the commit message pattern.
-  4. Approver ≠ commit author: approvers from `GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals` (or labeller), compared with the commit author's GitHub login.
+  4. Approver ≠ commit author: the labeller compared with the commit author's GitHub login.
   5. Push: `git push https://x-access-token:${TOKEN}@github.com/openremote/core.git ${fork_sha}:refs/heads/main` (no `--force`).
   6. Post `templates/merged.md` on the advisory (release and publication follow shortly). Status `Fix merged`.
-- **Done when:** a validated test fix lands on `main` as the identical SHA; a stale or self-approved run is refused.
+  7. Always (`if: always()`): remove `Approve merge`, so a retry needs a new approval.
+- **Done when:** a validated test fix lands on `main` as the identical SHA; a stale run, a label added by a non-member, and a label added by the commit author are all refused and the label removed.
 - **Depends on:** T5, C2, S5.
 
 ---
@@ -471,12 +481,13 @@ Migration from the labels used by the current template:
 - On match: status `Fix released`.
 
 ### T8. `advisory-publish.yml`
-- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `content_checked` boolean, `early_publication_agreed` boolean). Environment `security-publish` (security managers) or label fallback.
+- **Trigger:** `issues: labeled` with `Approve publish` on a tracking issue. Adding the label is the approval and confirms the advisory text contains nothing that must not be published.
+- **Approval check:** the person who added the label is an active member of `openremote/security-managers` (checked with the App token); otherwise stop. The label is always removed at the end (`if: always()`).
 - **Steps:**
   1. Status must be `Fix released` or `Won't fix`; anything else fails without changes.
   2. For `Fix released`: find the release containing the fix and set `patched_versions` on each affected package to its version.
   3. Gate script `scripts/publish-gate` checks, printing a pass/fail checklist to the run summary:
-     - All: `content_checked` ticked; CVSS 4 vector; at least one CWE; CVE requested or assigned; affected packages on the allowed list with vulnerable ranges; reporter in credits (or opt-out noted in the advisory); description has non-empty `Impact`, `Patches`, `Workarounds`, `References`; today ≥ embargo date or `early_publication_agreed` ticked.
+     - All: CVSS 4 vector; at least one CWE; CVE requested or assigned; affected packages on the allowed list with vulnerable ranges; reporter in credits (or opt-out noted in the advisory); description has non-empty `Impact`, `Patches`, `Workarounds`, `References`; today ≥ embargo date (to publish earlier, the embargo is moved first with T14).
      - `Fix released`: patched version set for each package and outside the vulnerable range.
      - `Won't fix`: label added by a security manager (timeline); no patched version; `Workarounds` states that no fix is planned.
   4. On pass: PATCH `state: published`; add the fix commit as a reference (S3); append the advisory link to the release notes (fix only); post `templates/published.md`; status `Published` or `Published (no fix)`; close the tracking issue.
@@ -509,7 +520,7 @@ Migration from the labels used by the current template:
   - **This period:** received; accepted; published (fix / no fix); closed by outcome (duplicate, not applicable, split).
   - **Against targets:** days from report to triage outcome (target 10 working days); days from acceptance to release by severity against the fix targets (10 / 30 / 60 working days); embargo dates missed.
   - **Follow-ups:** published without a CVE after three weeks; global advisory database entries not matching ours; anything changed outside the workflows.
-- **Trigger:** weekly `schedule` (before the sprint review or management meeting), plus `workflow_dispatch` with inputs `period` (for example `last-7d`, `last-30d`, `YYYY-MM`) and `snapshot` (boolean). On-demand runs restricted to `security-managers` (environment approval or membership check, per D1).
+- **Trigger:** weekly `schedule` (before the sprint review or management meeting), plus `workflow_dispatch` with inputs `period` (for example `last-7d`, `last-30d`, `YYYY-MM`) and `snapshot` (boolean). On-demand runs restricted to `security-managers` (membership check on `github.actor`, with the App token).
 - **Outputs:**
   - Overwrites the body of one pinned issue, **Security advisory report**, in `team-private` (labelled `Report`, not `ADVISORY ⚠️`; it is not a tracking issue, so the no-content rule does not apply). One stable link for security managers.
   - Writes the same report to the run summary.
@@ -573,7 +584,6 @@ Migration from the labels used by the current template:
 
 | # | Decision | Owner | Blocks |
 |---|---|---|---|
-| D1 | Approval method: environments vs labels (S5) | Security managers | T6, T8 |
 | D2 | Model provider, key handling, retention for embargoed content | Security managers | T11, T16 |
 | D3 | Alternative for operations that currently rely on product-owner bypass of `main` | Product owners | C2 |
 | D4 | Keep email as a reporting channel (currently in `SECURITY.md` and handbook 6.3) or GitHub only | Security managers | C1 |
