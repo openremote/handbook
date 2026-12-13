@@ -11,7 +11,7 @@ Each task has an ID, the repo it lands in, what it involves, acceptance criteria
 3. An AI first pass assists triage without ever writing to the advisory or contacting the reporter itself.
 4. Fixes are developed in the private fork, validated with the full `core` CI in private, and merged by a bot as the exact tested commit, with commit messages that don't reveal the vulnerability.
 5. Advisories are published or closed only through gated workflows, with package names, patched versions, release notes and CVEs handled consistently, and any bypass caught by a nightly audit.
-6. Nobody enters information in the tracking issue: it carries a title (GHSA ID and advisory title) and labels only.
+6. Nobody enters information in the tracking issue: it carries a title (GHSA ID and advisory title), the `Advisory status` field and labels only.
 7. Until each workflow exists, the matching step is done manually following the same checks (see the note in the handbook).
 
 ## Repos and components
@@ -21,34 +21,34 @@ Each task has an ID, the repo it lands in, what it involves, acceptance criteria
 | `openremote/handbook` | Process documentation (done); link fixes |
 | `openremote/core` | `SECURITY.md`; reusable CI; rulesets on `main`; repo settings |
 | `openremote/team-private` | All security automation: workflows, scripts, config, labels, issue template, environments |
-| Organization `openremote` | Security bot GitHub App; `security-managers` team; **All Projects** project |
+| Organization `openremote` | Security bot GitHub App; `security-managers` team; `Advisory status` issue field; **All Projects** project |
 
 ## Where process data lives
 
-The tracking issue holds no data beyond its title (`<GHSA ID>: <advisory title>`, both taken from the advisory) and labels. Everything the workflows need is read from where it already exists:
+The tracking issue holds no data beyond its title (`<GHSA ID>: <advisory title>`, both taken from the advisory), the `Advisory status` field and labels. Everything the workflows need is read from where it already exists:
 
 | Data | Source |
 |---|---|
 | Advisory | Issue title starts with the GHSA ID; URL derived from it. The rest of the title mirrors the advisory's title (`summary`) |
-| Status | The single status label |
-| Acceptance date | Issue timeline: when `Accepted` was added |
+| Status | The `Advisory status` issue field on the tracking issue (O5) |
+| Acceptance date | Issue timeline: when `Advisory status` was first set to `Accepted` (it can return to `Accepted` after a new push, which must not reset the date) |
 | Severity, CWE, affected packages, CVE | The advisory |
 | Fix due date | Severity + acceptance date + working-day table |
-| Embargo date | The latest embargo comment the bot posted on the advisory (`advisory-accept.yml`, then `advisory-embargo.yml`); default 90 days from when `Accepted` (or `Won't fix`) was added |
+| Embargo date | The latest embargo comment the bot posted on the advisory (`advisory-accept.yml`, then `advisory-embargo.yml`); default 90 days from when `Advisory status` was first set to `Accepted` (or `Won't fix`) |
 | Acknowledgement sent | The bot's acknowledgement comment on the advisory |
 | Validated commit and base | `security/validated` commit status on the fork commit (description holds the `core` base SHA, `target_url` the run) |
 | Merged commit | The validated fork commit (fast-forward, so identical) |
 | Release containing the fix | Derived: published release tags containing the commit |
 | AI triage output | Workflow run summary and artifacts; run named `AI triage <GHSA ID>` |
-| Approvals and attestations | Approval labels (`Won't fix`, `Approve merge`, `Approve publish`): who added them, from the issue timeline, checked against `security-managers` membership. Adding the label is the attestation. Other inputs are `workflow_dispatch` inputs, kept with the run |
-| Won't-fix approval | Issue timeline: who added `Won't fix` |
+| Approvals and attestations | Approval labels (`Approve won't fix`, `Approve merge`, `Approve publish`): who added them, from the issue timeline, checked against `security-managers` membership. Adding the label is the attestation. Other inputs are `workflow_dispatch` inputs, kept with the run |
+| Won't-fix approval | Issue timeline: who added `Approve won't fix` |
 | Reporter's last comment | Advisory comments API |
 
 ## Process diagrams
 
-### Status labels
+### Advisory status
 
-The tracking issue always carries `ADVISORY ⚠️` plus exactly one of these status labels. Edges show what moves it on.
+The tracking issue always carries the `ADVISORY ⚠️` label, and its `Advisory status` field holds one of these values. Only the security bot sets it. Edges show what moves it on. S11 records why this is an issue field rather than labels or a project status.
 
 ```mermaid
 stateDiagram-v2
@@ -61,7 +61,7 @@ stateDiagram-v2
 
     [*] --> Triage : advisory-sync
     Triage --> Accepted : advisory-accept
-    Triage --> WontFix : security manager
+    Triage --> WontFix : advisory-wont-fix
     Triage --> Duplicate : advisory-close
     Triage --> NotApplicable : advisory-close
     Triage --> Split : advisory-close
@@ -90,7 +90,7 @@ flowchart TD
     subgraph S1["1. Intake"]
         R["Reporter submits advisory,<br/>or Security Chair enters an email report"]
         SYNC["advisory-sync<br/>every 30 min"]
-        S1a["Tracking issue: ADVISORY + Triage label<br/>All Projects, current sprint, unassigned"]
+        S1a["Tracking issue: ADVISORY label, status Triage<br/>All Projects, current sprint, unassigned"]
         S1b["Advisory: add security-managers team,<br/>post acknowledgement comment"]
         R --> SYNC
         SYNC --> S1a
@@ -103,7 +103,7 @@ flowchart TD
         CH{"Security Chair reviews"}
         APPLY["advisory-ai-apply<br/>edit advisory or post reply"]
         ACC["advisory-accept (idempotent)<br/>check CVSS, CWE, packages against config<br/>request CVE, post embargo comment"]
-        WF["Security manager adds the Won't fix label<br/>label guard removes it from anyone else"]
+        WF["advisory-wont-fix<br/>started by Approve won't fix label from a security manager<br/>sets status Won't fix"]
         CLOSE["advisory-close<br/>gate per outcome, comment, close advisory"]
         EMB["advisory-embargo<br/>reporter agreed, new date comment"]
         AI --> S2a
@@ -118,8 +118,8 @@ flowchart TD
     subgraph S3["3-4. Fix and validation"]
         DEV["Developer pushes one commit<br/>to the fork main branch"]
         VAL["advisory-validate<br/>fetch (bot token), checks and core CI (no secrets), report"]
-        VOK["security/validated success on the fork commit<br/>records base commit and run link<br/>Fix validated label"]
-        VKO["security/validated failure<br/>Accepted label"]
+        VOK["security/validated success on the fork commit<br/>records base commit and run link<br/>status Fix validated"]
+        VKO["security/validated failure<br/>status Accepted"]
         DEV --> VAL
         VAL -->|"pass"| VOK
         VAL -->|"fail"| VKO
@@ -128,14 +128,14 @@ flowchart TD
 
     subgraph S5["5. Merge on release day"]
         MRG["advisory-merge<br/>started by Approve merge label from a security manager<br/>who is not the author; status still valid, main unchanged"]
-        M1["Bot fast-forwards core main to the exact commit<br/>comment to reporter, Fix merged label"]
+        M1["Bot fast-forwards core main to the exact commit<br/>comment to reporter, status Fix merged"]
         MRG --> M1
     end
 
     subgraph S6["6. Release and publish"]
-        REL["Release cut, sync finds a tag containing the fix<br/>Fix released label"]
+        REL["Release cut, sync finds a tag containing the fix<br/>status Fix released"]
         PUB["advisory-publish<br/>started by Approve publish label from a security manager<br/>set patched version, gate, publish, reference fix, release notes"]
-        P1["Published or Published (no fix) label<br/>closing comment, tracking issue closed"]
+        P1["Status Published or Published (no fix)<br/>closing comment, tracking issue closed"]
         REL --> PUB
         PUB --> P1
     end
@@ -153,17 +153,17 @@ flowchart TD
     M1 --> REL
     WF --> PUB
 
-    class SYNC,AI,APPLY,ACC,CLOSE,EMB,VAL,MRG,PUB,AUD wf
-    class R,CH,WF,DEV person
+    class SYNC,AI,APPLY,ACC,WF,CLOSE,EMB,VAL,MRG,PUB,AUD wf
+    class R,CH,DEV person
 ```
 
 ## Milestones
 
 | Milestone | Delivers | Tasks |
 |---|---|---|
-| **M0 Spikes** | Confirms the platform assumptions the design depends on | S1–S10 |
-| **M1 Foundations** | Bot, docs, labels, template, rulesets, `SECURITY.md`, test guidance, config | H1–H3, O1–O3, C1–C3, C5, T1–T3 |
-| **M2 Intake and acceptance** | Tracking issues, sprint placement, acknowledgement, acceptance, embargo changes | T4, T13, T14 |
+| **M0 Spikes** | Confirms the platform assumptions the design depends on | S1–S11 |
+| **M1 Foundations** | Bot, docs, labels, template, rulesets, `SECURITY.md`, test guidance, config | H1–H3, O1–O3, O5, C1–C3, C5, T1–T3 |
+| **M2 Intake and acceptance** | Tracking issues, sprint placement, acknowledgement, acceptance, won't-fix approval, embargo changes | T4, T13, T14, T18 |
 | **M3 Fix pipeline** | Validation and merge | C4, T5–T6 |
 | **M4 Publish and close** | Release detection, publish and close gates, audit, reporting | T7–T10, O4, T15 |
 | **M5 AI triage** | AI pass and reproduction, apply and reply, test set, report skill | T11–T12, T16–T17 |
@@ -230,6 +230,23 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
 - **Question:** Can `team-private` call `core`'s `unit-tests.yml` and `integration-tests.yml` with a bundle and a `--tests` filter, and how long does a single integration spec take (Keycloak and PostgreSQL start-up included)? Does the reproduction job work with egress limited to package and container registries?
 - **Done when:** a single spec from the `test` module and one from `manager` run from `team-private` against a chosen ref, with timings recorded.
 
+### S11. Tracking advisory status
+- **Question:** Can an organization issue field hold the advisory status instead of labels, and can the bot set it?
+- **Result: yes, use an issue field named `Advisory status`.** Tested on 2026-12-13 in `openremote/advisory-status-test`, with a test App holding only Issues: read/write (plus the automatic Metadata: read):
+  - The App set the field with `POST /repos/{owner}/{repo}/issues/{issue_number}/issue-field-values`. No Contents permission was needed, although GitHub's docs mention push access.
+  - Setting a new value replaced the old one, so there is always one status.
+  - All four changes (two by the App, two by a person) started a workflow through `issues: field_added`, which fires for first values and updates. The payload has the new value, and the old one under `changes`.
+  - The timeline recorded each change with time and actor (`Bot` or `User`): `issue_field_added` and `issue_field_changed` in REST; `IssueFieldAddedEvent` and `IssueFieldChangedEvent` in GraphQL, which also gave the old and new values.
+  - Remaining: read the field history with the bot's own installation token (part of O1's done-when); the test read it with a user's login.
+- **Why not the project's `Status` field (rejected):**
+  - **It is shared.** **All Projects** has one `Status` field for all work, so the 11 advisory statuses would appear as options and board columns for every team.
+  - **It belongs to the project item, not the issue.** Removing the issue from the project loses its status, and the process would depend on project membership.
+  - **It cannot start a workflow.** GitHub Actions has no trigger for project item changes; they are only sent as an organization webhook (`projects_v2_item`), which would need a relay or polling.
+  - A separate advisories project would fix only the first point. A custom project field would too, but GitHub's timeline event for project changes covers only `Status`, so the acceptance date and days in status would be lost.
+- **Other options rejected:**
+  - **Status labels** (the original design): work, but "exactly one" must be enforced in code and a project board cannot use individual labels as its columns. They remain the fallback.
+  - **GitHub's built-in issue statuses** (public preview, November 2026): a fixed list (Backlog, Todo, In progress and so on) that does not fit the process.
+
 ## M1: Foundations
 
 ### `openremote/handbook`
@@ -260,8 +277,8 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
   - Actions: read (`team-private`: find AI triage runs and artifacts)
   - Metadata: read
 - Organization permissions: Projects read/write; Members read (team membership checks; `GITHUB_TOKEN` cannot do these, per S5).
-- Store `SECURITY_BOT_APP_ID` (variable) and `SECURITY_BOT_PRIVATE_KEY` (secret) in `team-private`. Tokens minted per job with `actions/create-github-app-token`, scoped to the repos the job needs.
-- **Done when:** with an installation token, the S5 calls work: the issue timeline shows who added a label, and `security-managers` membership returns `active` for a member and 404 for a non-member (closes S5's remaining check).
+- Store `SECURITY_BOT_CLIENT_ID` (variable; `actions/create-github-app-token` has deprecated the App ID input) and `SECURITY_BOT_PRIVATE_KEY` (secret) in `team-private`. Tokens minted per job with `actions/create-github-app-token`, scoped to the repos the job needs.
+- **Done when:** with an installation token, the S5 calls work: the issue timeline shows who added a label and who changed an issue field, with the field's old and new values, and `security-managers` membership returns `active` for a member and 404 for a non-member (closes the remaining checks in S5 and S11).
 - **Depends on:** S1, S3, S7 (permissions confirmed).
 
 #### O2. Teams and roles
@@ -272,10 +289,21 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
 - Confirm the iteration field used for sprints and that future iterations are created ahead of time (the sync job needs a current iteration to exist).
 
 #### O4. All Projects: Advisories view
-- Add a saved view named **Advisories** to **All Projects**: filter `label:"ADVISORY ⚠️"`, board layout grouped by status label (or a table sorted with `Overdue` first), showing assignee and sprint.
+- Add a saved view named **Advisories** to **All Projects**: filter `label:"ADVISORY ⚠️"`, board layout with `Advisory status` as the columns, showing labels, assignee and sprint.
 - Gives security managers and stand-up a live status view with no code. Severity, due dates and trends come from the report (T15).
 - **Done when:** the view shows every open advisory tracking issue in its current status.
-- **Depends on:** T1 (labels), T4 (issues created by sync).
+- **Depends on:** O5 (field), T1 (labels), T4 (issues created by sync).
+
+#### O5. `Advisory status` issue field
+- An organization admin creates it under **Settings → Planning → Issue fields**: single-select, visibility **Restricted**, not pinned to any issue type so it stays out of other repos' issue sidebars. It counts towards the limit of 25 fields per organization.
+- Options:
+  - Fix path: `Triage`, `Accepted`, `Fix validated`, `Fix merged`, `Fix released`, `Published`
+  - Won't fix: `Won't fix`, `Published (no fix)`
+  - Not published (issue closed): `Duplicate`, `Not applicable`, `Split`
+- Store its ID as the `ADVISORY_STATUS_FIELD_ID` variable in `team-private`.
+- When changing options through the API, send every existing option with its `id`: the list is replaced as a whole, and options sent without an `id` may be deleted and recreated. Deleting the field removes its values from every issue.
+- **Done when:** the field can be added to a `team-private` issue and the variable is set.
+- **Depends on:** S11.
 
 ### `openremote/core`
 
@@ -326,27 +354,28 @@ Manage labels as code (`.github/labels.yml` plus a sync workflow) so they can't 
 | Group | Labels |
 |---|---|
 | Type (permanent, on every tracking issue) | `ADVISORY ⚠️` (existing label, kept as is) |
-| Status (exactly one) | Fix path: `Triage`, `Accepted`, `Fix validated`, `Fix merged`, `Fix released`, `Published`. Won't fix: `Won't fix`, `Published (no fix)`. Not published (issue closed): `Duplicate`, `Not applicable`, `Split` |
 | AI | `AI triaged`, `AI rerun`, `AI apply`, `AI send reply` |
-| Approval (added by a security manager, removed by the workflow) | `Approve merge`, `Approve publish` |
+| Approval (added by a security manager, removed by the workflow) | `Approve won't fix`, `Approve merge`, `Approve publish` |
 | Audit | `Overdue` |
 | Report | `Report` (only on the pinned report issue, T15) |
+
+Status is not a label: it is the `Advisory status` field (O5).
 
 Migration from the labels used by the current template:
 
 | Current | New |
 |---|---|
-| `ADVISORY ⚠️` | Keep unchanged; it stays on every tracking issue alongside the status label |
-| `Publishable` | Remove; replaced by the status label matching each issue's current state |
-| `Duplicate`, `Split` | Keep |
-| `Rejected` | Rename to `Not applicable` |
+| `ADVISORY ⚠️` | Keep unchanged; it stays on every tracking issue |
+| `Publishable` | Remove; replaced by the `Advisory status` matching each issue's current state |
+| `Duplicate`, `Split` | Set `Advisory status` to the same value, then remove the label |
+| `Rejected` | Set `Advisory status` to `Not applicable`, then remove the label |
 
-- One-off migration script: add `ADVISORY ⚠️` to every security advisory issue, open or closed, that lacks it. Then, for each open tracking issue, set the status label from the advisory's state (published → `Published` or `Published (no fix)`; closed → by its old outcome label; draft/triage → `Triage` or `Accepted` by the chair's judgement), rename it to `<GHSA ID>: <advisory title>`, and add it to **All Projects**. Existing issue bodies are left as history.
+- One-off migration script, run with the bot's token so that the audit does not report its changes: add `ADVISORY ⚠️` to every security advisory issue, open or closed, that lacks it, and convert the outcome labels as above on open and closed issues. Then, for each open tracking issue, set `Advisory status` from the advisory's state (published → `Published` or `Published (no fix)`; closed → by its old outcome label; draft/triage → `Triage` or `Accepted` by the chair's judgement), rename it to `<GHSA ID>: <advisory title>`, and add it to **All Projects**. Existing issue bodies are left as history.
 
 #### T2. Replace the issue template
 `.github/ISSUE_TEMPLATE/security-advisory.md` (team-private #57) is a manual checklist that conflicts with the new process: outcome labels, an **Outcome** field and **Target release** in the body, discussion in issue comments, and assignment to `security-managers`.
 
-- **Replace it with a minimal template** used only when the sync job is unavailable: title `GHSA-xxxx-xxxx-xxxx: <advisory title>`, labels `ADVISORY ⚠️` and `Triage`, no assignees, and a body that is an HTML comment pointing to handbook 6.4 (so nothing renders and nothing is filled in).
+- **Replace it with a minimal template** used only when the sync job is unavailable: title `GHSA-xxxx-xxxx-xxxx: <advisory title>`, label `ADVISORY ⚠️`, no assignees, and a body that is an HTML comment pointing to handbook 6.4 (so nothing renders and nothing is filled in). Issue templates cannot set issue fields, so the sync job sets the status when it next runs (T4).
 - **Move every checklist item** to where it is now enforced, so nothing is lost:
 
 | Current checklist item | Now handled by |
@@ -354,7 +383,7 @@ Migration from the labels used by the current template:
 | Advisory read in full, checked for content that must not be published | Publish dispatch input (attestation) |
 | Covers one vulnerability; no other advisory covers it | AI duplicate check (T11); Security Chair at triage |
 | Issue reproduced, by whom, against what | Spock reproduction test from AI triage (T11) or written by the Chair; how it was reproduced is an input on the accept dispatch (T13); manual reproductions posted on the advisory |
-| Outcome recorded, label applied | Status label (T13, T9, won't-fix guard) |
+| Outcome recorded, label applied | `Advisory status` (T13, T9, T18) |
 | Reporter informed of the outcome | Accept and close workflows post the comment |
 | Target release recorded | Dropped: releases are on demand; fix due date derived |
 | Affected product and version range, package naming | Accept gate (T13) and publish gate (T8), against the allowed package list (T3) |
@@ -377,7 +406,7 @@ Migration from the labels used by the current template:
 #### T3. Shared foundations
 - Composite action `.github/actions/bot-token` wrapping `actions/create-github-app-token`.
 - Composite action `.github/actions/fetch-fork`: given a GHSA ID, resolves the fork, fetches public `core` `main` and the fork's `main`, and outputs a git bundle artifact. This is the only place fork credentials are used.
-- Helper module (`scripts/lib/`) for: find tracking issue by GHSA ID (title starting with `<GHSA ID>:` among issues labelled `ADVISORY ⚠️`, so the lookup still works after the advisory title changes); build the issue title (`<GHSA ID>: <summary>`, truncated to GitHub's 256-character limit); set the status label (removing any other status label in the same call); read label timeline and find who currently holds a label (latest `labeled` event with no later `unlabeled`, chosen by timeline order or event `id`, not `created_at`, which has 1-second resolution); check `security-managers` membership with the App token (404 = not a member; actors of type `Bot` are never approvers); read the bot's latest embargo comment; working-day arithmetic.
+- Helper module (`scripts/lib/`) for: find tracking issue by GHSA ID (title starting with `<GHSA ID>:` among issues labelled `ADVISORY ⚠️`, so the lookup still works after the advisory title changes); build the issue title (`<GHSA ID>: <summary>`, truncated to GitHub's 256-character limit); set `Advisory status` with `POST .../issue-field-values` (not `PUT`, which replaces the issue's other field values too); read the current status and its history from the timeline (who set it and when, and when a value was first set); read label timeline and find who currently holds a label (latest `labeled` event with no later `unlabeled`, chosen by timeline order or event `id`, not `created_at`, which has 1-second resolution); check `security-managers` membership with the App token (404 = not a member; actors of type `Bot` are never approvers); read the bot's latest embargo comment; working-day arithmetic.
 - `config/packages.yml`: allowed ecosystems and package names (`io.openremote:openremote-manager`, `-agent`, `-model`, `-container`, plus npm/Docker per S9).
 - `config/restricted-commit-pattern.txt`: the commit message pattern, referenced by the handbook.
 - Concurrency groups per GHSA ID (`concurrency: advisory-${{ inputs.ghsa_id }}`) so workflows can't overlap for one advisory.
@@ -391,7 +420,7 @@ Migration from the labels used by the current template:
 - **Trigger:** `schedule` every 30 minutes, plus `workflow_dispatch`.
 - **For each advisory on `openremote/core`** (`GET /repos/openremote/core/security-advisories`; use the org-level endpoint if advisories on other repos are in scope):
   1. **New advisory in `triage` state with no tracking issue:**
-     - Create the issue (title `<GHSA ID>: <advisory summary>`, labels `ADVISORY ⚠️`, `Triage`, empty body).
+     - Create the issue (title `<GHSA ID>: <advisory summary>`, label `ADVISORY ⚠️`, empty body) and set `Advisory status` to `Triage`.
      - Add to **All Projects** and set the sprint to the iteration whose date range includes today (GraphQL). Leave unassigned.
      - Add `openremote/security-managers` as a collaborating team on the advisory.
      - Post the acknowledgement comment (template in `templates/acknowledgement.md`) unless the bot has already posted one.
@@ -399,9 +428,10 @@ Migration from the labels used by the current template:
   2. **New reporter comment** newer than the latest AI triage run for that GHSA ID, while status is `Triage`: dispatch `advisory-ai-triage.yml` again.
   3. **Fork head changed** (status `Accepted` or `Fix validated`, and the fork's head commit has no `security/validated` status): set status `Accepted` and dispatch `advisory-validate.yml`.
   4. **Title changed:** the advisory's summary differs from the tracking issue title after the GHSA ID (edited by the Security Chair, the reporter, or `AI apply`) → update the issue title. The GHSA ID prefix never changes.
-  5. **State drift:** advisory published or closed outside the workflows → left to the audit (T10).
+  5. **Tracking issue with no status** (created from the template, or a run that stopped part-way): set `Advisory status` to `Triage` and complete the remaining steps for a new advisory.
+  6. **State drift:** advisory published or closed outside the workflows → left to the audit (T10).
 - **Done when:** a new test advisory gets a tracking issue in the current sprint, the team as collaborator and an acknowledgement within one run; reruns are idempotent.
-- **Depends on:** O1, O3, T1, T3, S2, S7.
+- **Depends on:** O1, O3, O5, T1, T3, S2, S7.
 
 ### T13. `advisory-accept.yml`
 - **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `embargo_until` optional date, `severity_agreed` boolean, `reproduction` choice: `spock` | `manual`).
@@ -411,7 +441,7 @@ Migration from the labels used by the current template:
   2. Gate: `severity_agreed` ticked; `reproduction` given; CVSS 4 vector and at least one CWE set; affected packages set, each on the allowed list with a vulnerable range. With `manual`, the run summary reminds the Chair to post the reproduction steps on the advisory.
   3. Request the CVE (`POST .../cve`) unless a CVE ID is set or a request is already pending (S3: confirm the API exposes a pending request).
   4. If the bot has not yet posted an embargo comment: post one (template `templates/embargo.md`) with `embargo_until`, or 90 days from the acceptance date, in a fixed format the helper can parse.
-  5. If status is `Triage`: set `Accepted`. The acceptance date (when `Accepted` was added) is what the 90-day default and fix due date count from.
+  5. If status is `Triage`: set `Accepted`. The acceptance date (when `Accepted` was first set) is what the 90-day default and fix due date count from.
 - **Done when:** a test advisory is accepted with a CVE requested and an embargo comment; a second run makes no API writes.
 - **Depends on:** T3, S2, S3.
 
@@ -425,6 +455,16 @@ Migration from the labels used by the current template:
   5. If the issue has `Overdue` only because of the embargo date, remove it.
 - **Done when:** a date change posts one comment; re-running with the same date posts nothing; the audit and publish gate use the new date.
 - **Depends on:** T13.
+
+### T18. `advisory-wont-fix.yml`
+- **Trigger:** `issues: labeled` with `Approve won't fix` on a tracking issue. Adding the label is the approval.
+- **Approval check:** the person who added the label is an active member of `openremote/security-managers` (checked with the App token); otherwise stop and post the reason in the run summary.
+- **Steps:**
+  1. Status must be `Triage`; anything else fails without changes.
+  2. Set status `Won't fix`.
+  3. Always (`if: always()`): remove `Approve won't fix`. The timeline keeps the record of who approved.
+- **Done when:** a security manager's label sets the status; a label added by anyone else is removed and the status is unchanged.
+- **Depends on:** O5, T1, T3, S5.
 
 ---
 
@@ -454,7 +494,7 @@ Migration from the labels used by the current template:
   4. `ci`: `uses:` C4's `unit-tests.yml` and `integration-tests.yml` with the fork bundle. Everything must pass, including the specs from step 3 (pass after). No secrets passed.
   4. `report` (bot token, `if: always()`):
      - Set `security/validated` on `fork_sha`: `success` or `failure`, description `base <base_sha>`, `target_url` the run.
-     - On success: status label `Fix validated`. On failure: `Accepted`.
+     - On success: status `Fix validated`. On failure: `Accepted`.
 - **Done when:** a compliant test fix is validated; each rule rejects a crafted bad commit; a fix whose test passes without the fix is rejected.
 - **Depends on:** C4, T3, T4, S1.
 
@@ -489,7 +529,7 @@ Migration from the labels used by the current template:
   3. Gate script `scripts/publish-gate` checks, printing a pass/fail checklist to the run summary:
      - All: CVSS 4 vector; at least one CWE; CVE requested or assigned; affected packages on the allowed list with vulnerable ranges; reporter in credits (or opt-out noted in the advisory); description has non-empty `Impact`, `Patches`, `Workarounds`, `References`; today ≥ embargo date (to publish earlier, the embargo is moved first with T14).
      - `Fix released`: patched version set for each package and outside the vulnerable range.
-     - `Won't fix`: label added by a security manager (timeline); no patched version; `Workarounds` states that no fix is planned.
+     - `Won't fix`: `Approve won't fix` was added by a security manager (timeline, including after the label's removal), so setting the field by hand is not enough; no patched version; `Workarounds` states that no fix is planned.
   4. On pass: PATCH `state: published`; add the fix commit as a reference (S3); append the advisory link to the release notes (fix only); post `templates/published.md`; status `Published` or `Published (no fix)`; close the tracking issue.
 - **Depends on:** T7, T3, S3, S5.
 
@@ -507,6 +547,7 @@ Migration from the labels used by the current template:
   - Past the fix due date (severity from the advisory + acceptance date from the timeline).
   - Past the embargo date (latest bot embargo comment, or 90 days from acceptance).
   - Accepted advisories with no CVE requested.
+- **Manual status changes:** lists tracking issues whose `Advisory status` was last set by anyone other than the bot, in the run summary and the report (T15). Turn this on once every workflow that sets a status is live, as statuses are set by hand until then.
 - **Follow-up on published advisories:**
   - No CVE three weeks after publication: search for a CVE record referencing the advisory (S8) and report candidates for the Security Chair to assign.
   - CVE assigned since publication: append it to the release notes.
@@ -514,7 +555,7 @@ Migration from the labels used by the current template:
 
 ### T15. Advisory report: `scripts/report` and `advisory-report.yml`
 - **One report generator** (`scripts/report`), reusing the T3 helpers and T10's calculations, with Markdown and `--json` output. The workflow and the skill (T16) both call it, so numbers are computed in one place.
-- **Data sources:** the same as the audit: advisories API, status labels and their timeline, the bot's embargo comments, releases, and the S8 CVE / global advisory database queries. Nothing is stored in tracking issues.
+- **Data sources:** the same as the audit: advisories API, `Advisory status` and its timeline, the bot's embargo comments, releases, and the S8 CVE / global advisory database queries. Nothing is stored in tracking issues.
 - **Contents:**
   - **Open advisories:** one row each with GHSA ID, summary, severity, status, days in status, assignee, fix due date, embargo date, `Overdue` flag.
   - **This period:** received; accepted; published (fix / no fix); closed by outcome (duplicate, not applicable, split).
