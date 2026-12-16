@@ -308,7 +308,7 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
 ### `openremote/core`
 
 #### C1. Update `SECURITY.md`
-The file already exists (core 3edacfe). Align it with handbook 6.3:
+The file already exists (core 3edacfe). Align it with handbook 6.3. In progress: [openremote/core#3724](https://github.com/openremote/core/pull/3724) (draft) adds the timelines, embargo, reporter fixes, and the reproduction and AI questions:
 - Keep email (security@openremote.io) as a reporting channel (see D4).
 - Move the reporter-facing content from handbook 6.3 here; 6.3 keeps a summary and links to it.
 - Ask reporters to confirm they reproduced the issue themselves and whether AI was used (not the prompts; reports are not closed for being AI-generated, only as duplicate or not applicable).
