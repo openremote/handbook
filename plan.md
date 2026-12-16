@@ -87,7 +87,7 @@ flowchart TD
 
     subgraph S1["1. Intake"]
         R["Reporter submits advisory,<br/>or Security Chair enters an email report"]
-        SYNC["advisory-sync<br/>every 30 min"]
+        SYNC["advisory-sync<br/>hourly in working hours"]
         S1a["Tracking issue: ADVISORY label, status Triage<br/>All Projects, current sprint, unassigned"]
         S1b["Advisory: add security-managers team,<br/>post acknowledgement comment"]
         R --> SYNC
@@ -309,11 +309,12 @@ Run each against a dummy advisory on a throwaway public repo in the org (or on `
 
 #### C1. Update `SECURITY.md`
 The file already exists (core 3edacfe). Align it with handbook 6.3:
-- Fix the advisory link: `openremote/openremote` → `openremote/core`.
 - Keep email (security@openremote.io) as a reporting channel (see D4).
-- Add the AI disclosure and human-verified reproduction requirement, and ask reporters who used AI to include the prompts they used.
+- Move the reporter-facing content from handbook 6.3 here; 6.3 keeps a summary and links to it.
+- Ask reporters to confirm they reproduced the issue themselves and whether AI was used (not the prompts; reports are not closed for being AI-generated, only as duplicate or not applicable).
 - Invite a failing Spock test as the proof of concept (as a `git format-patch` attachment by email, or in the report), linking to the Tests section of `AGENTS.md` (C5) for how to write it.
-- Add the timelines table and the 90-day default embargo.
+- Add the timelines table (acknowledgement within one working day), the 90-day default embargo as the latest publication date, extensions by agreement, communication in advisory comments, and credits.
+- Invite reporters to write the fix: they are added as a collaborator on the private fork, and the same rules apply.
 - Reword "even when they share a theme" around its own rule of thumb (one change fixes everything = one report), matching the handbook.
 - State the package naming used for affected products.
 - Confirm private vulnerability reporting is enabled in repo settings.
@@ -332,7 +333,6 @@ The file already exists (core 3edacfe). Align it with handbook 6.3:
   > - Name feature methods after the expected behavior, such as `"a user cannot read the users of another realm"`.
 
 - Under "Running tests", add how to run a single specification: `./gradlew :<project>:test --tests '<fully qualified spec class>'` (`:test:test` for integration tests).
-- Add a `CLAUDE.md` at the root of `core` containing `@AGENTS.md`, so Claude Code loads the same guidance that Codex reads from `AGENTS.md`.
 - The handbook (6.4 "Reproduction") links to this section instead of repeating it, and keeps only the security-specific rules.
 - **Done when:** merged to `core`; an agent asked to write a regression test in a fresh checkout follows the guidance.
 
@@ -419,7 +419,7 @@ Migration from the labels used by the current template:
 ## M2: Intake and acceptance
 
 ### T4. `advisory-sync.yml`
-- **Trigger:** `schedule` every 30 minutes, plus `workflow_dispatch`.
+- **Trigger:** `schedule` hourly during working hours (for example `0 7-17 * * 1-5`, UTC), plus `workflow_dispatch`. Not every 30 minutes, which would be about 1,440 billed runs a month in a private repository. The acknowledgement target is one working day to match.
 - **For each advisory on `openremote/core`** (`GET /repos/openremote/core/security-advisories`; use the org-level endpoint if advisories on other repos are in scope):
   1. **Advisory in `triage` or `draft` state with no tracking issue** (`draft` covers advisories the team creates, for email reports and splits):
      - Create the issue (title `<GHSA ID>: <advisory summary>`, label `ADVISORY ⚠️`, empty body) and set `Advisory status` to `Triage`.
@@ -448,10 +448,11 @@ Migration from the labels used by the current template:
 - **Depends on:** T3, S2, S3.
 
 ### T14. `advisory-embargo.yml`
+- **Purpose:** extends the embargo. The embargo date is the latest publication date: a released fix is published without moving it, so the date is never brought forward.
 - **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `embargo_until` required date, `reporter_agreed` boolean).
 - **Steps:**
   1. Status must be `Accepted`, `Fix validated`, `Fix merged`, `Fix released` or `Won't fix`; anything else fails without changes.
-  2. Gate: `reporter_agreed` ticked; `embargo_until` is today or later (today is how early publication is agreed).
+  2. Gate: `reporter_agreed` ticked; `embargo_until` is later than the current embargo date. If the reporter does not respond, the date is not changed.
   3. If the bot's latest embargo comment already shows `embargo_until`, stop without changes.
   4. Otherwise post a new embargo comment with the new date (same template and format as T13). The latest bot embargo comment is the embargo date from then on.
   5. If the issue has `Overdue` only because of the embargo date, remove it.
@@ -482,7 +483,8 @@ Migration from the labels used by the current template:
 - **Done when:** normal PR CI still passes; a call from `team-private` with a bundle runs both suites; a call with `tests` runs only the named spec and returns its result.
 
 ### T5. `advisory-validate.yml`
-- **Trigger:** `workflow_dispatch` (input `ghsa_id`), dispatched by sync.
+- **Trigger:** `workflow_dispatch` (inputs `ghsa_id`, `no_test_reason` optional), dispatched by sync.
+- **Test exception:** when `no_test_reason` is set, the run must be started by an active member of `openremote/security-managers` (`github.actor` and `github.triggering_actor`, checked with the App token); the test-presence check and `fail-before` are skipped and the reason is written to the run summary. Sync never sets it.
 - **Jobs:**
   1. `fetch` (bot token): `fetch-fork` action → bundle artifact; outputs `fork_sha`, `base_sha` (current public `main`). Sets a `pending` `security/validated` status on `fork_sha`.
   2. `checks` (no token):
@@ -529,7 +531,7 @@ Migration from the labels used by the current template:
   1. Status must be `Fix released` or `Won't fix`; anything else fails without changes.
   2. For `Fix released`: find the release containing the fix and set `patched_versions` on each affected package to its version.
   3. Gate script `scripts/publish-gate` checks, printing a pass/fail checklist to the run summary:
-     - All: CVSS 4 vector; at least one CWE; CVE requested or assigned; affected packages on the allowed list with vulnerable ranges; reporter in credits (or opt-out noted in the advisory); description has non-empty `Impact`, `Patches`, `Workarounds`, `References`; today ≥ embargo date (to publish earlier, the embargo is moved first with T14).
+     - All: CVSS 4 vector; at least one CWE; CVE requested or assigned; affected packages on the allowed list with vulnerable ranges; reporter in credits (or opt-out noted in the advisory); description has non-empty `Impact`, `Patches`, `Workarounds`, `References`. The embargo date is not checked: it is the latest publication date, not the earliest.
      - `Fix released`: patched version set for each package and outside the vulnerable range; the advisory references the fix commit (added by T6).
      - `Won't fix`: `Approve won't fix` was added by a security manager (timeline, including after the label's removal), so setting the field by hand is not enough; no patched version; `Workarounds` states that no fix is planned.
   4. On pass: PATCH `state: published`; append the advisory link to the release notes (fix only); post `templates/published.md`; status `Published` or `Published (no fix)`; close the tracking issue.
@@ -584,7 +586,7 @@ Migration from the labels used by the current template:
      - Egress restricted to the model API only (for example `step-security/harden-runner` with `egress-policy: block`, or a self-hosted runner with firewall rules).
      - Inputs: advisory artifact, `core` checkout, build, `config/packages.yml`. Model API key as the only secret.
      - Prompt and tool configuration versioned in `ai/triage/`. Report text clearly delimited as untrusted.
-     - Writes a candidate Spock reproduction following the Tests section of `core`'s `AGENTS.md` (C5), which the agent reads from the checkout (directly for Codex; through `CLAUDE.md` for Claude Code). The triage prompt adds only the security-specific rules from handbook 6.4 "Reproduction" (no GHSA/CVE IDs or attack descriptions in code).
+     - Writes a candidate reproduction following the Tests section of `core`'s `AGENTS.md` (C5), which the agent reads from the checkout. The triage prompt adds only the security-specific rules from handbook 6.4 "Reproduction" (no GHSA/CVE IDs or attack descriptions in code).
      - A second, adversarial pass challenges the classification and the test (does it really demonstrate the reported issue?).
      - Outputs: `report.md`, `classification.json`, `reply.md`, `proposed-advisory.json`, `repro/` (spec files plus a manifest of module, path and spec class).
   3. `reproduce` (no AI, no secrets, egress limited to Maven/Gradle and container registries): run the candidate spec through C4 with `tests` and `allow-failure` against current `main` (a failing assertion means *reproduced*), then against release tags newest first until it no longer reproduces or no longer compiles. Output `reproduction.json`: outcome per ref (*reproduced*, *not reproduced*, *inconclusive*) and the earliest reproducing release.
@@ -632,3 +634,4 @@ Migration from the labels used by the current template:
 | D3 | Alternative for operations that currently rely on product-owner bypass of `main` | Product owners | C2 |
 | D4 | Keep email as a reporting channel (currently in `SECURITY.md` and handbook 6.3) or GitHub only | Security managers | C1 |
 | D5 | Whether EU Cyber Resilience Act reporting applies and who files | Product owners / legal | Handbook 6.4 |
+| D6 | Self-hosted runners for `team-private`, for cost and privacy. Jobs that run fork code or AI need an ephemeral runner per job | Security managers / operations | T4, T5, T11 |
